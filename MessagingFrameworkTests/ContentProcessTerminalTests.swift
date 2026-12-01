@@ -12,7 +12,7 @@ struct ContentProcessStabilityTests {
         fixture.host.eventCallbacks = ["*": { event in
             if let name = event["event_name"] as? String { events.append(name) }
         }]
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         for _ in 0 ..< 3 {
             fixture.host.webView(fixture.webView, didFinish: nil)
             fixture.scheduler.advance(to: fixture.scheduler.nowMs + 59999)
@@ -35,7 +35,7 @@ struct ContentProcessStabilityTests {
         fixture.host.eventCallbacks = ["*": { event in
             if let name = event["event_name"] as? String { events.append(name) }
         }]
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         fixture.host.webView(fixture.webView, didFinish: nil)
         fixture.host.webViewWebContentProcessDidTerminate(fixture.webView)
         fixture.host.webView(fixture.webView, didFinish: nil)
@@ -51,7 +51,7 @@ struct ContentProcessStabilityTests {
 
     @Test func `teardown cancels the recovery stability timer`() {
         let fixture = LoadWatchdogHost(webSdk: .messaging, environment: .production)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         fixture.host.webViewWebContentProcessDidTerminate(fixture.webView)
         fixture.host.webView(fixture.webView, didFinish: nil)
         #expect(fixture.webView.loads == 1)
@@ -64,7 +64,7 @@ struct ContentProcessStabilityTests {
         var fixture: LoadWatchdogHost? = LoadWatchdogHost(webSdk: .messaging, environment: .production)
         let scheduler = try #require(fixture?.scheduler)
         weak var host = try #require(fixture?.host)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture?.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         try fixture?.host.webViewWebContentProcessDidTerminate(#require(fixture?.webView))
         try fixture?.host.webView(#require(fixture?.webView), didFinish: nil)
         #expect(scheduler.entries.count == 1)
@@ -83,7 +83,7 @@ struct ContentProcessTerminalTests {
         defer { host.teardownWebView() }
         let window = UIWindow()
         host.launchInjectingWebSupport(into: window)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         for _ in 0 ..< 3 {
             host.webViewWebContentProcessDidTerminate(fixture.webView)
         }
@@ -122,7 +122,7 @@ struct ContentProcessTerminalTests {
         defer { host.teardownWebView() }
         var loaded: [[String: Any]] = []
         host.addEventCallback("ada.webview.loaded") { loaded.append($0) }
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         for _ in 0 ..< 3 {
             host.webViewWebContentProcessDidTerminate(fixture.webView)
         }
@@ -209,7 +209,7 @@ struct ContentProcessTerminalTests {
         host.launchInjectingWebSupport(into: window)
         var loaded: [[String: Any]] = []
         host.addEventCallback("ada.webview.loaded") { loaded.append($0) }
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         for _ in 0 ..< 4 {
             host.webViewWebContentProcessDidTerminate(fixture.webView)
         }
@@ -252,7 +252,7 @@ struct ContentProcessTerminalTests {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         let originalURL = fixture.webView.url
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         for _ in 0 ..< 3 {
             host.webViewWebContentProcessDidTerminate(fixture.webView)
         }
@@ -292,7 +292,7 @@ struct ContentProcessTerminalTests {
         host.offlineViewController = offline
         fixture.webView.addSubview(offline.view)
         host.isInOfflineMode = true
-        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         host.webViewWebContentProcessDidTerminate(fixture.webView)
         #expect(host.contentProcessRecoveryPending)
         #expect(fixture.webView.loads == 0)
@@ -307,8 +307,8 @@ struct ContentProcessTerminalTests {
         #expect(fixture.webView.window === window)
         #expect(fixture.webView.loads == (isActive ? 1 : 0))
         #expect(host.contentProcessRecoveryPending == !isActive)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         #expect(fixture.webView.loads == 1)
         #expect(!host.contentProcessRecoveryPending)
     }
@@ -318,7 +318,7 @@ struct ContentProcessTerminalTests {
         defer { fixture.host.teardownWebView() }
         let window = UIWindow()
         fixture.host.launchInjectingWebSupport(into: window)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         for _ in 0 ..< 3 {
             fixture.host.webViewWebContentProcessDidTerminate(fixture.webView)
         }
@@ -377,7 +377,7 @@ struct ContentProcessTerminalTests {
         host.addEventCallback("*") { if $0["event_name"] as? String == key { wildcard.append($0) } }
         host.addSdkEventCallback { name, data in if name == key, let data { raw.append(data) } }
         host.eventCallbacks = ["*": { if $0["event_name"] as? String == key { legacy.append($0) } }]
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        host.applicationIsActive = true
         for _ in 0 ..< 4 {
             host.webViewWebContentProcessDidTerminate(webView)
         }
@@ -394,6 +394,36 @@ struct ContentProcessTerminalTests {
 
 @MainActor
 extension ContentProcessTerminalTests {
+    @Test func `tapping Retry before the first page commits loads the chat in the visible controller`() throws {
+        let fixture = LoadWatchdogHost(webSdk: .messaging, environment: .production)
+        let host = fixture.host
+        defer { host.teardownWebView() }
+        let webView = fixture.webView
+        webView.currentURL = nil
+        let controller = AdaWebHostViewController.createWebController(with: webView)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.webView(webView, didFailProvisionalNavigation: nil, withError: URLError(.notConnectedToInternet))
+        host.enterOfflineMode()
+        let offline = try #require(host.offlineViewController)
+        #expect(offline.retryButton.window === window)
+        host.isInOfflineMode = false
+
+        // This test bundle has no UIApplication to dispatch the button action.
+        let actions = offline.retryButton.actions(forTarget: offline, forControlEvent: .primaryActionTriggered)
+        let tapAction = try #require(actions?.first)
+        _ = offline.perform(NSSelectorFromString(tapAction), with: offline.retryButton)
+
+        #expect(webView.loads == 1)
+        #expect(webView.url == host.entryDocumentUrl)
+        #expect(host.webView === controller.view)
+        #expect(controller.view.window === window)
+        #expect(host.isChatViewVisible)
+        #expect(offline.view.superview == nil)
+    }
+
     @Test(arguments: ["didFinish", "sdk.ready"])
     func `completed recovery keeps the displayed webview without another retry load`(completion: String) {
         let fixture = LoadWatchdogHost(webSdk: .messaging, environment: .production)
@@ -403,7 +433,7 @@ extension ContentProcessTerminalTests {
         host.launchInjectingWebSupport(into: window)
         host.webView(fixture.webView, didFinish: nil)
         host.bridgeHandler.handleBridgeMessage(["type": "sdk.ready"])
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         host.webViewWebContentProcessDidTerminate(fixture.webView)
         if completion == "didFinish" {
             host.webView(fixture.webView, didFinish: nil)
@@ -434,7 +464,7 @@ extension ContentProcessTerminalTests {
         window.makeKeyAndVisible()
         host.webView(displayed, didFinish: nil)
         host.bridgeHandler.handleBridgeMessage(["type": "sdk.ready"])
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         host.webViewWebContentProcessDidTerminate(displayed)
         #expect(displayed.loads == 1)
         switch stage {
@@ -461,7 +491,7 @@ extension ContentProcessTerminalTests {
         #expect(displayed.loads == 2)
         #expect(offline.view.superview == nil)
         #expect(host.offlineViewController == nil)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         #expect(displayed.loads == 2)
     }
 }

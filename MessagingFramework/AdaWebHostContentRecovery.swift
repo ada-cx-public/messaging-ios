@@ -17,6 +17,7 @@ extension AdaWebHost {
         bridgeHandler.sessionMirrorCommandWebView = nil
         bridgeHandler.trustedDocumentUrl = nil
         bridgeHandler.contentProcessGeneration &+= 1
+        isPreparingEntryRequest = false
         if contentProcessRecoveries >= 2 {
             contentProcessRecoveryFailed = true
             var event: [String: Any] = ["event_name": "ada.webview.contentProcessTerminated"]
@@ -50,15 +51,15 @@ extension AdaWebHost {
         bridgeHandler.trustedDocumentUrl = entryDocumentUrl?.absoluteString
     }
 
-    func observeApplicationLifecycle() {
-        guard !observesApplicationLifecycle else { return }
-        observesApplicationLifecycle = true
-        NotificationCenter.default.addObserver(
+    func observeApplicationLifecycle(in center: NotificationCenter = .default) {
+        guard applicationLifecycleCenter == nil else { return }
+        applicationLifecycleCenter = center
+        center.addObserver(
             self, selector: #selector(applicationDidBecomeActive),
             name: UIApplication.didBecomeActiveNotification, object: nil,
         )
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
-            NotificationCenter.default.addObserver(
+            center.addObserver(
                 self,
                 selector: #selector(applicationBecameInactive),
                 name: name,
@@ -80,26 +81,49 @@ extension AdaWebHost {
     func makeRecoverableWebView(configuration: WKWebViewConfiguration) -> WKWebView {
         let view = AdaRecoverableWebView(frame: .zero, configuration: configuration)
         view.onAttached = { [weak self] in self?.recoverContentProcessIfNeeded() }
-        view.onVisibilityChanged = { [weak self] _ in self?.reportViewVisibility() }
+        if webSdk == .messaging {
+            view.onVisibilityChanged = { [weak self] _ in self?.reportViewVisibility() }
+        }
         return view
     }
 
-    func reportViewVisibility() {
-        guard webSdk == .messaging, webHostLoaded,
-              let view = webView as? AdaRecoverableWebView else { return }
-        bridgeHandler.dispatchCommand(
-            ["type": "ada.viewVisibility.set", "payload": ["isVisible": !headless && view.isVisibleInWindow]],
-            to: view,
-            ticket: bridgeHandler.captureDocumentTicket(for: view),
-        )
+    var isChatViewVisible: Bool {
+        guard hostAllowsChatVisibility, !headless, let view = webView as? AdaRecoverableWebView,
+              offlineViewController?.viewIfLoaded?.superview !== view else { return false }
+        return view.isVisibleInWindow
+    }
+
+    /// Tell Messaging when a custom presentation hides or reveals the chat. Automatic visibility checks still apply.
+    public func setChatVisible(_ visible: Bool) {
+        hostAllowsChatVisibility = visible
+        reportViewVisibility()
+    }
+
+    @discardableResult
+    func reportViewVisibility(_ visibility: Bool? = nil, force: Bool = false) -> Bool {
+        guard webSdk == .messaging, let view = webView else { return false }
+        let isVisible = visibility ?? isChatViewVisible
+        let changed = isVisible != lastChatVisibility
+        if lastChatVisibility == true, !isVisible { visibilityGeneration &+= 1 }
+        lastChatVisibility = isVisible
+        if force || (changed && webHostLoaded) {
+            bridgeHandler.dispatchCommand(
+                ["type": "ada.viewVisibility.set", "payload": ["isVisible": isVisible]],
+                to: view,
+                ticket: bridgeHandler.captureDocumentTicket(for: view),
+            )
+        }
+        return isVisible
     }
 
     func prepareEntryRequest(_ request: URLRequest, into webView: WKWebView) -> @MainActor @Sendable () -> Void {
         initialWebViewRequest = request
+        isPreparingEntryRequest = true
         let generation = bridgeHandler.contentProcessGeneration
         return { [weak self, weak webView] in
             guard let self, let webView, self.webView === webView,
                   bridgeHandler.contentProcessGeneration == generation else { return }
+            isPreparingEntryRequest = false
             webView.load(request)
         }
     }
@@ -128,22 +152,26 @@ extension AdaWebHost {
             UIApplication.willResignActiveNotification,
             UIApplication.didEnterBackgroundNotification,
         ] {
-            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+            applicationLifecycleCenter?.removeObserver(self, name: name, object: nil)
         }
-        observesApplicationLifecycle = false
+        applicationLifecycleCenter = nil
         contentProcessRecoveryPending = false
         contentProcessRecoveryInFlight = false
         contentProcessRecoveryFailed = false
         hasDisplayedPage = false
         contentProcessRecoveries = 0
         initialWebViewRequest = nil
-        (webView as? AdaRecoverableWebView)?.onAttached = nil
-        (webView as? AdaRecoverableWebView)?.onVisibilityChanged = nil
+        isPreparingEntryRequest = false
+        if let view = webView as? AdaRecoverableWebView {
+            view.onAttached = nil
+            view.onVisibilityChanged = nil
+        }
     }
 }
 
 class AdaRecoverableWebView: WKWebView {
     var onAttached: (() -> Void)?
+    var onWindowChanged: (() -> Void)?
     var onVisibilityChanged: ((Bool) -> Void)?
     private var visibilityObservations: [NSKeyValueObservation] = []
     private var observedAncestors: [ObjectIdentifier] = []
@@ -205,7 +233,23 @@ class AdaRecoverableWebView: WKWebView {
             }
             ancestor = view.superview
         }
-        return true
+        return !hasFullScreenCover(in: window)
+    }
+
+    private func hasFullScreenCover(in window: UIWindow) -> Bool {
+        var controller = window.rootViewController
+        var covered = false
+        while let presented = controller?.presentedViewController {
+            controller = presented
+            guard let view = presented.viewIfLoaded, view.window === window else { continue }
+            if isDescendant(of: view) {
+                covered = false
+            } else {
+                let style = presented.presentationController?.presentationStyle ?? presented.modalPresentationStyle
+                if style == .fullScreen || style == .overFullScreen { covered = true }
+            }
+        }
+        return covered
     }
 
     override func didMoveToSuperview() {
@@ -290,6 +334,10 @@ class AdaRecoverableWebView: WKWebView {
     }
 
     private nonisolated func scheduleVisibilityReport() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { reportVisibilityIfChanged() }
+            return
+        }
         let shouldSchedule = visibilityReportLock.withLock {
             guard !visibilityReportPending else { return false }
             visibilityReportPending = true
@@ -318,6 +366,7 @@ class AdaRecoverableWebView: WKWebView {
         super.didMoveToWindow()
         sceneInForeground = nil
         observeVisibility()
+        onWindowChanged?()
         if window != nil { onAttached?() }
     }
 }

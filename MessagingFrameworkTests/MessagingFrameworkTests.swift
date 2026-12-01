@@ -2006,11 +2006,8 @@ enum AdaWebViewConfigScriptTests {
         #expect(retained["appUrl"] as? String == "https://apps.example.com/custom-app/index.html")
     }
 
-    /// A token-only config withholds the credential from a later document but
-    /// still re-advertises the mirror capability, so the retained payload carries
-    /// both native capabilities, without a token, injectionId, or appUrl.
     @Test
-    static func `retained payload keeps only the capability for a token-only config`() throws {
+    static func `retained payload keeps the native capabilities after token consumption`() throws {
         let host = AdaWebHost(
             handle: "ada-example",
             environment: .production,
@@ -2018,14 +2015,19 @@ enum AdaWebViewConfigScriptTests {
             identityToken: "secret-jwt-token",
         )
 
+        host.voiceCapture.usageDescription = "Speak to support"
         let script = try #require(host.makeWebviewConfigScript())
-        let retained = try #require(configScriptParts(from: script).retained)
+        let parts = try configScriptParts(from: script)
+        let retained = try #require(parts.retained)
 
+        #expect(host.metafields["sdkVoiceCapability"] == nil)
+        #expect(parts.payload["nativeVoiceCapability"] as? String == "v1")
         #expect(retained["identityToken"] == nil)
         #expect(retained["injectionId"] == nil)
         #expect(retained["appUrl"] == nil)
         #expect(retained["nativeSessionMirrorSupported"] as? Bool == true)
         #expect(retained["nativeViewVisibilitySupported"] as? Bool == true)
+        #expect(retained["nativeVoiceCapability"] as? String == "v1")
     }
 
     /// appUrl is plain config every document (re-)mount needs, so an appUrl-only
@@ -2818,12 +2820,7 @@ enum AdaWebHostHeadlessLaunchTests {
         #expect(components.queryItems?.first(where: { $0.name == "headless" })?.value == "true")
     }
 
-    /// `setupWebView()` only swaps references, so the flip-to-headless rebuild
-    /// must neutralize the replaced WebView first: a detached WKWebView keeps
-    /// loading and executing JS, so a live orphan would spend the single-use
-    /// identityToken (401 `identity_token_already_used` for the document the
-    /// customer actually uses) and fire a premature sdk.ready through the
-    /// shared bridgeHandler.
+    /// A detached WKWebView can still spend the identity token or send sdk.ready through the shared bridge.
     @Test
     static func `tears the replaced webview down when the rebuild flips headless on`() throws {
         let host = AdaWebHost(

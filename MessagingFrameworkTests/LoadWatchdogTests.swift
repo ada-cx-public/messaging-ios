@@ -80,6 +80,7 @@ final class WatchdogWebView: AdaRecoverableWebView {
 @MainActor
 final class LoadWatchdogHost {
     let scheduler = LoadWatchdogScheduler()
+    let lifecycleNotifications = NotificationCenter()
     let host: AdaWebHost
     let webView = WatchdogWebView()
     var errors: [AdaWebHost.AdaWebHostError] = []
@@ -96,6 +97,7 @@ final class LoadWatchdogHost {
             if let error = error as? AdaWebHost.AdaWebHostError { self?.errors.append(error) }
         }
         host.scheduleContentRecoveryReset = scheduler.schedule
+        host.observeApplicationLifecycle(in: lifecycleNotifications)
         host.startLoadWatchdog(for: webView)
     }
 }
@@ -300,7 +302,7 @@ struct LoadWatchdogTests {
         let scheduler = fixture.scheduler
         scheduler.advance(to: 10000)
         scheduler.nowMs = 35000
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         scheduler.advance(to: 35000)
         #expect(fixture.errors.isEmpty)
         scheduler.advance(to: 54000)
@@ -333,6 +335,21 @@ struct LoadWatchdogTests {
 
 @MainActor
 struct ContentProcessRecoveryTests {
+    @Test func `retry before cookie setup finishes loads the entry request once`() throws {
+        let fixture = LoadWatchdogHost(webSdk: .messaging, environment: .production)
+        defer { fixture.host.teardownWebView() }
+        let window = UIWindow()
+        fixture.host.launchInjectingWebSupport(into: window)
+        let request = try #require(fixture.host.initialWebViewRequest)
+        let finishCookieSetup = fixture.host.prepareEntryRequest(request, into: fixture.webView)
+        fixture.webView.currentURL = nil
+        fixture.host.returnToOnline()
+        #expect(fixture.webView.loads == 0)
+        finishCookieSetup()
+        #expect(fixture.webView.loads == 1)
+        #expect(fixture.webView.url == request.url)
+    }
+
     @Test func `termination before cookie setup completes loads the original request once`() throws {
         let fixture = LoadWatchdogHost()
         let request = try URLRequest(url: #require(fixture.webView.url))
@@ -340,7 +357,7 @@ struct ContentProcessRecoveryTests {
         fixture.webView.currentURL = nil
         let window = UIWindow()
         window.addSubview(fixture.webView)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         fixture.host.webViewWebContentProcessDidTerminate(fixture.webView)
         finishCookieSetup()
         #expect(fixture.webView.loads == 1)
@@ -353,12 +370,12 @@ struct ContentProcessRecoveryTests {
         let fixture = LoadWatchdogHost()
         let window = UIWindow()
         window.addSubview(fixture.webView)
-        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         fixture.host.webViewWebContentProcessDidTerminate(fixture.webView)
         fixture.host.returnToOnline()
         #expect(fixture.host.webView === fixture.webView)
         #expect(fixture.webView.loads == 0)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         #expect(fixture.webView.loads == 1)
         #expect(fixture.errors.isEmpty)
         fixture.host.teardownWebView()
@@ -373,7 +390,7 @@ struct ContentProcessRecoveryTests {
         bridge.trustedDocumentUrl = fixture.webView.url?.absoluteString
         let oldTicket = bridge.captureDocumentTicket(for: fixture.webView)
         #expect(oldTicket != nil)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         fixture.host.webViewWebContentProcessDidTerminate(fixture.webView)
         #expect(fixture.webView.loads == 1)
         #expect(bridge.captureDocumentTicket(for: fixture.webView) != oldTicket)
@@ -385,7 +402,7 @@ struct ContentProcessRecoveryTests {
         fixture.host.launchHeadlessWebSupport()
         #expect(fixture.webView.superview === fixture.host.headlessContainer)
         #expect(fixture.webView.window == nil)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         (fixture.host as WKNavigationDelegate).webViewWebContentProcessDidTerminate?(fixture.webView)
         #expect(fixture.webView.loads == 1)
         #expect(fixture.errors.isEmpty)
@@ -399,7 +416,7 @@ struct ContentProcessRecoveryTests {
             if let name = event["event_name"] as? String { events.append(name) }
         }]
         fixture.host.launchHeadlessWebSupport()
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         let delegate = fixture.host as WKNavigationDelegate
         delegate.webViewWebContentProcessDidTerminate?(fixture.webView)
         delegate.webViewWebContentProcessDidTerminate?(fixture.webView)
@@ -419,7 +436,7 @@ struct ContentProcessRecoveryTests {
         fixture.webView.currentURL = url.flatMap(URL.init(string:))
         let window = UIWindow()
         window.addSubview(fixture.webView)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         fixture.host.webViewWebContentProcessDidTerminate(fixture.webView)
         #expect(fixture.webView.loads == 1)
         #expect(fixture.webView.url == originalURL)
@@ -431,7 +448,7 @@ struct ContentProcessRecoveryTests {
         let fixture = LoadWatchdogHost()
         let window = UIWindow()
         window.addSubview(fixture.webView)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         let oldTimers = fixture.scheduler.entries
         (fixture.host as WKNavigationDelegate).webViewWebContentProcessDidTerminate?(fixture.webView)
         #expect(fixture.webView.loads == 1)
@@ -446,12 +463,12 @@ struct ContentProcessRecoveryTests {
         let fixture = LoadWatchdogHost()
         let window = UIWindow()
         window.addSubview(fixture.webView)
-        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         (fixture.host as WKNavigationDelegate).webViewWebContentProcessDidTerminate?(fixture.webView)
         #expect(fixture.webView.loads == 0)
         #expect(fixture.scheduler.entries.isEmpty)
         fixture.scheduler.advance(to: 90000)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         #expect(fixture.webView.loads == 1)
         #expect(fixture.errors.isEmpty)
         fixture.host.teardownWebView()
@@ -461,7 +478,7 @@ struct ContentProcessRecoveryTests {
         let fixture = LoadWatchdogHost(webSdk: .messaging, environment: .production)
         let window = UIWindow()
         window.addSubview(fixture.webView)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         let delegate = fixture.host as WKNavigationDelegate
         delegate.webViewWebContentProcessDidTerminate?(fixture.webView)
         delegate.webViewWebContentProcessDidTerminate?(fixture.webView)

@@ -34,7 +34,7 @@ Xcode:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ada-cx-public/messaging-ios.git", from: "1.7.0"),
+    .package(url: "https://github.com/ada-cx-public/messaging-ios.git", from: "1.8.0"),
 ],
 targets: [
     .target(
@@ -47,7 +47,7 @@ targets: [
 ### CocoaPods
 
 ```ruby
-pod "AdaMessaging", :git => "https://github.com/ada-cx-public/messaging-ios", :tag => "1.7.0"
+pod "AdaMessaging", :git => "https://github.com/ada-cx-public/messaging-ios", :tag => "1.8.0"
 ```
 
 ### Carthage
@@ -102,6 +102,20 @@ adaWebHost.deleteHistory()
 
 Most customer apps only need `handle`. Leave `cluster` and `domain` unset unless Ada tells you your AI agent is hosted on a non-default regional cluster or custom domain.
 
+## Voice mode
+
+In SDK 1.8.0 and later, use `webSdk: .messaging` with an explicit `environment`, such as `.production`.
+Add `NSMicrophoneUsageDescription` to your app's `Info.plist` with a message that explains why voice mode needs the microphone.
+Voice requires a non-empty message and a Messaging web runtime that reads the native voice capability at document start.
+The Legacy runtime keeps voice hidden.
+If the user denies microphone access, Messaging shows a microphone permission error. The user can continue typing.
+
+When the SDK advertises voice support and the WebView is in a window, it checks for a full-screen cover every second.
+When the SDK detects a cover or shows its offline screen, Messaging cancels a pending voice start and ends an active call.
+If your app uses a custom presentation, call `adaWebHost.setChatVisible(false)` when it covers the chat.
+Call `adaWebHost.setChatVisible(true)` when it reveals the chat. The SDK still checks whether the chat is visible.
+The user can start a new call when the chat is visible again.
+
 ## Upgrade From The Old iOS SDK
 
 The safest migration is:
@@ -138,7 +152,7 @@ import AdaMessaging
 pod "AdaEmbedFramework"
 
 # After
-pod "AdaMessaging", :git => "https://github.com/ada-cx-public/messaging-ios", :tag => "1.7.0"
+pod "AdaMessaging", :git => "https://github.com/ada-cx-public/messaging-ios", :tag => "1.8.0"
 ```
 
 ## Important Code Changes To Make

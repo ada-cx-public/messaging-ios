@@ -15,7 +15,7 @@ struct ContentProcessReadinessTests {
         host.launchInjectingWebSupport(into: window)
         var terminalEvents = 0
         host.addEventCallback("ada.webview.contentProcessTerminated") { _ in terminalEvents += 1 }
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         host.webViewWebContentProcessDidTerminate(displayed)
         host.webView(displayed, didFinish: nil)
         #expect(!host.webHostLoaded)
@@ -47,7 +47,7 @@ struct ContentProcessReadinessTests {
         let displayed = fixture.webView
         let window = UIWindow()
         host.launchInjectingWebSupport(into: window)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         if stage == "didCommit" {
             host.webView(displayed, didCommit: nil)
         } else {
@@ -70,7 +70,7 @@ struct ContentProcessReadinessTests {
         #expect(host.contentProcessRecoveryInFlight)
         #expect(offline.view.superview == nil)
         #expect(host.offlineViewController == nil)
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         #expect(displayed.loads == 1)
     }
 
@@ -88,7 +88,7 @@ struct ContentProcessReadinessTests {
         host.entryDocumentUrl = fixture.webView.url
         var terminalEvents = 0
         host.addEventCallback("ada.webview.contentProcessTerminated") { _ in terminalEvents += 1 }
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fixture.lifecycleNotifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         host.webViewWebContentProcessDidTerminate(fixture.webView)
         switch failure {
         case "watchdog":
@@ -158,6 +158,23 @@ private final class ReadinessMessageHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
         receive(message)
+    }
+}
+
+extension WKWebView {
+    func loadTestDocument(_ script: String, at entry: URL, controller: WKUserContentController) async {
+        await withCheckedContinuation { continuation in
+            controller.add(ReadinessMessageHandler { _ in
+                controller.removeScriptMessageHandler(forName: "testDocumentReady")
+                continuation.resume()
+            }, name: "testDocumentReady")
+            loadHTMLString("""
+            <script>
+            \(script)
+            window.webkit.messageHandlers.testDocumentReady.postMessage({});
+            </script>
+            """, baseURL: entry)
+        }
     }
 }
 
@@ -299,22 +316,13 @@ struct ViewVisibilityTests {
             try #require(URL(string: "https://messaging-assets.ada.support/sdk/webview.html?handle=visibility-test"))
         host.entryDocumentUrl = entry
         host.bridgeHandler.trustedOrigin = "https://messaging-assets.ada.support"
-        await withCheckedContinuation { continuation in
-            configuration.userContentController.add(ReadinessMessageHandler { _ in
-                configuration.userContentController.removeScriptMessageHandler(forName: "visibilityReady")
-                continuation.resume()
-            }, name: "visibilityReady")
-            view.loadHTMLString("""
-            <script>
-            window.visibilityReports = [];
-            window.__ADA_BRIDGE_DISPATCH__ = raw => {
-                const command = JSON.parse(raw);
-                if (command.type === "ada.viewVisibility.set") window.visibilityReports.push(command.payload.isVisible);
-            };
-            window.webkit.messageHandlers.visibilityReady.postMessage({});
-            </script>
-            """, baseURL: entry)
-        }
+        await view.loadTestDocument("""
+        window.visibilityReports = [];
+        window.__ADA_BRIDGE_DISPATCH__ = raw => {
+            const command = JSON.parse(raw);
+            if (command.type === "ada.viewVisibility.set") window.visibilityReports.push(command.payload.isVisible);
+        };
+        """, at: entry, controller: configuration.userContentController)
         host.restoreBridgeBindings(to: view)
         #expect(host.bridgeHandler.captureDocumentTicket(for: view) != nil)
         host.webHostLoaded = true
@@ -329,8 +337,9 @@ struct ViewVisibilityTests {
         await drainVisibilityReports()
         view.alpha = 1
         await drainVisibilityReports()
+        view.removeFromSuperview()
         let reports = try await view.evaluateJavaScript("window.visibilityReports") as? [Bool]
-        #expect(reports == (webSdk == .messaging ? [true, false, true] : []))
+        #expect(reports == (webSdk == .messaging ? [true, false, true, false] : []))
     }
 
     @Test func `repeated layout preserves observations and dispatches only visibility changes`() async {

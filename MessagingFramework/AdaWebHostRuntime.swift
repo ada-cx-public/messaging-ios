@@ -262,6 +262,7 @@ extension AdaWebHost {
         if let offlineVC = offlineViewController {
             offlineVC.view.removeFromSuperview()
             offlineViewController = nil
+            reportViewVisibility()
         }
 
         if contentProcessRecoveryPending {
@@ -280,8 +281,16 @@ extension AdaWebHost {
             return
         }
 
-        if !webHostLoaded, !hasDisplayedPage {
+        guard !webHostLoaded, !hasDisplayedPage else { return }
+        guard let webView, webView.superview != nil else {
             setupWebView()
+            return
+        }
+        guard let initialWebViewRequest else { return }
+        hasError = false
+        startLoadWatchdog(for: webView)
+        if !isPreparingEntryRequest {
+            webView.load(initialWebViewRequest)
         }
     }
 }
@@ -351,7 +360,7 @@ extension AdaWebHost: AdaBridgeDelegate {
         if !sensitiveMetafields.isEmpty, let webView {
             bridgeHandler.setSensitiveMetaFields(sensitiveMetafields, to: webView)
         }
-        reportViewVisibility()
+        reportViewVisibility(force: true)
     }
 
     public func adaBridgeDidRequestZendeskChatterAuth(_ handler: AdaBridgeHandler) {

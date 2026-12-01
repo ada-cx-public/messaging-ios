@@ -416,17 +416,8 @@ public enum AdaBridgeRequestResult {
         trustedOrigin: String?,
     ) -> Bool {
         guard frameIsMain, let trustedOrigin else { return false }
-        // Delegate normalization to pageOrigin — the same function that
-        // produced trustedOrigin — so the two sides cannot drift.
-        // WKSecurityOrigin.host reports IPv6 unbracketed, but URL(string:)
-        // rejects an unbracketed IPv6 authority, so re-bracket before parsing;
-        // pageOrigin then lowercases and strips default ports on both sides.
-        let bareHost = originHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        let urlHost = bareHost.contains(":") ? "[\(bareHost)]" : bareHost
-        let raw = originPort > 0
-            ? "\(originProtocol)://\(urlHost):\(originPort)"
-            : "\(originProtocol)://\(urlHost)"
-        return AdaWebHost.pageOrigin(ofUrl: raw) == trustedOrigin
+        return WKSecurityOrigin.normalizedOrigin(scheme: originProtocol, host: originHost, port: originPort)
+            == trustedOrigin
     }
 
     /// Escapes a JSON string so it is safe to pass as a JS template-literal argument.
@@ -1032,5 +1023,19 @@ public enum AdaBridgeRequestResult {
         cachedState = nil
         userDefaults.removeObject(forKey: userDefaultsKey)
         userDefaults.removeObject(forKey: cachedAtKey)
+    }
+}
+
+extension WKSecurityOrigin {
+    var normalizedOrigin: String? {
+        Self.normalizedOrigin(scheme: self.protocol, host: host, port: port)
+    }
+
+    nonisolated static func normalizedOrigin(scheme: String, host: String, port: Int) -> String? {
+        // WebKit returns unbracketed IPv6 hosts. URL requires brackets around the address.
+        let bareHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let urlHost = bareHost.contains(":") ? "[\(bareHost)]" : bareHost
+        let authority = port > 0 ? "\(urlHost):\(port)" : urlHost
+        return AdaWebHost.pageOrigin(ofUrl: "\(scheme)://\(authority)")
     }
 }

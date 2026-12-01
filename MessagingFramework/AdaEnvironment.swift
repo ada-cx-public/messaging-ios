@@ -60,6 +60,28 @@ public enum AdaEnvironment: Equatable {
         }
     }
 
+    var microphoneOrigins: Set<String> {
+        guard let origin = AdaWebHost.pageOrigin(ofUrl: cdnOrigin) else { return [] }
+        let productionFallback = "https://static.ada.support"
+        switch self {
+        case .production:
+            return [origin, productionFallback]
+        case .preprod, .local:
+            return [origin]
+        case let .custom(url):
+            if origin == productionFallback {
+                let root = "/messaging"
+                let path = url.path
+                if path == root { return [origin] }
+                guard path.hasPrefix(root + "/"),
+                      AdaWebHost.isBuildVersionSegment(path.lowercased().dropFirst(root.count + 1)) else { return [] }
+                return [origin]
+            }
+            let adaOrigins = [Self.production.cdnOrigin, Self.preprod().cdnOrigin]
+            return adaOrigins.contains(origin) ? [origin] : []
+        }
+    }
+
     var sdkUrl: String {
         switch self {
         case .production:
@@ -79,10 +101,9 @@ public enum AdaEnvironment: Equatable {
     /// This page is loaded as the top-level window of the native WKWebView so
     /// that all SDK iframes share the CDN origin. In local dev, `cluster=localhost`
     /// is appended as a URL param (see `webviewCluster`), which causes
-    /// AdaMessagingClient to route all API calls to `https://localhost:5040/api`
-    /// (LOCALHOST_API_PROXY_BASE in the SDK's config-helpers.ts). The demo
-    /// server hosts the `/api/` proxy to the local Ada backend. The assets
-    /// server (`https://localhost:4900`) has no `/api/` proxy.
+    /// AdaMessagingClient to use the demo API proxy on the assets port plus 140.
+    /// The default assets port is 4900, so the default proxy URL is
+    /// `https://localhost:5040/api`. The assets server has no `/api/` proxy.
     var webviewHtmlUrl: String {
         switch self {
         case .production:

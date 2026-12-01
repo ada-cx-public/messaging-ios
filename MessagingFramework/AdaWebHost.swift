@@ -3,6 +3,7 @@
 //  AdaSDK
 //
 
+import Combine
 import Foundation
 import SafariServices
 import WebKit
@@ -100,6 +101,12 @@ public class AdaWebHost: NSObject {
     /// Metafields can be passed in during init; use `setMetaFields()` and `setSensitiveMetafields()`
     /// to send values in at runtime
     var metafields: [String: Any] = [:]
+    var voiceCapture = AdaVoiceCapture()
+    var visibilityTimerSubscription: AnyCancellable?
+    var messagingMicrophoneOrigins: Set<String>?
+    var hostAllowsChatVisibility = true
+    var lastChatVisibility: Bool?
+    var visibilityGeneration: UInt64 = 0
     var sensitiveMetafields: [String: Any] = [:]
 
     public var openWebLinksInSafari = false
@@ -209,7 +216,9 @@ public class AdaWebHost: NSObject {
     public var preprodDemoToken: String = ""
 
     /// Here's where we do our business
-    var webView: WKWebView?
+    var webView: WKWebView? {
+        didSet { observeVoiceVisibility(replacing: oldValue) }
+    }
     var loadWatchdog = AdaLoadWatchdog()
     var scheduleContentRecoveryReset: AdaLoadWatchdog.Schedule = { delayMs, action in
         let work = DispatchWorkItem { MainActor.assumeIsolated { action() } }
@@ -225,8 +234,9 @@ public class AdaWebHost: NSObject {
     var contentProcessRecoveryFailed = false
     var hasDisplayedPage = false
     var applicationIsActive = UIApplication.shared.applicationState == .active
-    var observesApplicationLifecycle = false
+    var applicationLifecycleCenter: NotificationCenter?
     var initialWebViewRequest: URLRequest?
+    var isPreparingEntryRequest = false
 
     /// The document this mount points the WebView at — `sdk/webview.html` with this run's start
     /// parameters on the bridge runtime, `/mobile-sdk-webview/` on the legacy remote page. It is
@@ -449,20 +459,7 @@ public class AdaWebHost: NSObject {
 
         reachability?.whenUnreachable = { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let strongSelf = self,
-                      let webView = strongSelf.webView else { return }
-
-                strongSelf.isInOfflineMode = true
-
-                if webView.superview != nil {
-                    strongSelf.offlineViewController = OfflineViewController.create()
-                    if let offlineVC = strongSelf.offlineViewController {
-                        offlineVC.retryBlock = { [weak self] in
-                            self?.returnToOnline()
-                        }
-                        strongSelf.pinSubview(offlineVC.view, to: webView)
-                    }
-                }
+                self?.enterOfflineMode()
             }
         }
 
@@ -486,6 +483,17 @@ public class AdaWebHost: NSObject {
         cancelContentRecoveryReset?()
         NotificationCenter.default.removeObserver(self)
         reachability?.stopNotifier()
+    }
+
+    func enterOfflineMode() {
+        guard let webView else { return }
+        isInOfflineMode = true
+        guard webView.superview != nil, offlineViewController?.viewIfLoaded?.superview !== webView,
+              let offline = OfflineViewController.create() else { return }
+        offlineViewController = offline
+        offline.retryBlock = { [weak self] in self?.returnToOnline() }
+        pinSubview(offline.view, to: webView)
+        reportViewVisibility()
     }
 
     private func pinSubview(_ subview: UIView, to container: UIView) {
@@ -623,11 +631,7 @@ public extension AdaWebHost {
                 + "the Legacy runtime has no headless mode.",
         )
         if !headless {
-            // headless rides the webview.html URL built during init, so flipping
-            // the flag alone would change nothing. Teardown first: a replaced-but-
-            // live WebView spends the identityToken — see teardownWebView().
             headless = true
-            teardownWebView()
             setupWebView()
         }
         guard let webView else { return }

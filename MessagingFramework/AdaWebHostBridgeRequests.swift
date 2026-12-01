@@ -77,7 +77,9 @@ public extension AdaWebHost {
         performBridgeRequest(method: "toggle", completion: completion ?? { _ in })
     }
 
-    /// Triggers a proactive message by key (`adaEmbed.triggerProactive`).
+    /// On the Messaging runtime, the completion receives `.failure(String)` because proactive messages are web-only.
+    /// The error message is `Proactive messages are not supported in the native SDKs`.
+    /// Show your own prompt and call `triggerPlaybook` when the end user taps it.
     func triggerProactive(
         messageKey: String,
         params: [String: String]? = nil,
@@ -134,7 +136,7 @@ public extension AdaWebHost {
         )
     }
 
-    /// Dismisses the active proactive campaign (`adaEmbed.closeCampaign`).
+    /// Succeeds without effect on the Messaging runtime. Native proactive surfaces are not supported.
     func closeCampaign(completion: ((AdaBridgeRequestResult) -> Void)? = nil) {
         performBridgeRequest(method: "closeCampaign", completion: completion ?? { _ in })
     }

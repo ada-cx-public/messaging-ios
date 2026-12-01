@@ -130,12 +130,7 @@ extension AdaWebHost {
     /// pinned version. The manifest value is validated against it before the `Location` is built, so
     /// a segment of any other shape in that position was never produced by the redirect this
     /// tolerance exists for.
-    ///
-    /// The segment is carved out of ``documentPath(ofUrl:)``, which lowercases, so the ASCII
-    /// hex-digit test here IS the `[0-9a-f]` the Android and React Native patterns spell — no
-    /// uppercase can reach it, and excluding uppercase separately would only look like a
-    /// divergence from them.
-    private nonisolated static func isBuildVersionSegment(_ segment: Substring) -> Bool {
+    nonisolated static func isBuildVersionSegment(_ segment: Substring) -> Bool {
         if segment.hasPrefix("pr-") {
             let number = segment.dropFirst(3)
             return !number.isEmpty && number.allSatisfy { $0.isASCII && $0.isNumber }
@@ -469,9 +464,8 @@ extension AdaWebHost: WKNavigationDelegate, WKUIDelegate {
     ///
     /// Allows WKWebView to load `webview.html` and all sub-resources from
     /// `localhost` (SDK assets) and to make API fetch calls to `localhost`
-    /// (local Ada backend proxy). Legacy `messaging-assets.net` /
-    /// `messaging-demo.net` aliases remain allowed for compatibility with older
-    /// local setups.
+    /// (local Ada backend proxy). The browser aliases `messaging-assets.test` and
+    /// `messaging-demo.test` are also allowed.
     ///
     /// The dev servers now serve one committed certificate signed by a committed
     /// local-dev CA (`messaging/scripts/certs/`), which
@@ -483,8 +477,8 @@ extension AdaWebHost: WKNavigationDelegate, WKUIDelegate {
     private static let localDevHosts: Set<String> = [
         "localhost",
         "127.0.0.1",
-        "messaging-assets.net",
-        "messaging-demo.net",
+        "messaging-assets.test",
+        "messaging-demo.test",
     ]
 
     public func webView(

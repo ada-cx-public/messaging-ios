@@ -33,11 +33,15 @@ extension AdaWebHost {
     }
 
     func setupWebView() {
+        if webSdk == .messaging, webView != nil { teardownWebView() }
         stopLoadWatchdog()
         let wkPreferences = WKPreferences()
         wkPreferences.javaScriptCanOpenWindowsAutomatically = true
         let configuration = WKWebViewConfiguration()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        let usesMessagingRuntime = webSdk == .messaging && usesBridgeRuntime
+        if usesMessagingRuntime { configuration.allowsInlineMediaPlayback = true }
+        messagingMicrophoneOrigins = usesMessagingRuntime ? environment?.microphoneOrigins : nil
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.preferences = wkPreferences
 
@@ -73,6 +77,7 @@ extension AdaWebHost {
     /// the shared `bridgeHandler` removes the new config script and sends queued commands before the new bridge exists.
     /// Tear down the previous WebView before each rebuild.
     func teardownWebView() {
+        reportViewVisibility(false, force: true)
         stopLoadWatchdog()
         resetContentProcessRecovery()
         if let controller = webviewUserContentController {
@@ -402,13 +407,9 @@ extension AdaWebHost {
     /// runtime records the token's `injectionId` in sessionStorage when it consumes
     /// it, and the emitted guard withholds the (spent, single-use) token from every
     /// later document in the same webview session — replaying it would force the
-    /// runtime through the failed-exchange storage wipe. `appUrl` is plain config
-    /// and keeps riding every document so a reload re-mounts the custom app. The
-    /// registration is removed outright in `disarmWebviewConfigScript()` once the
-    /// runtime reports ready. When sessionStorage is unavailable the script
-    /// degrades to delivering the token rather than breaking identity entirely.
-    ///
-    /// Returns `nil` on the Legacy runtime or when there is nothing to send.
+    /// runtime through the failed-exchange storage wipe. Each later document still
+    /// receives the native capabilities and the configured app URL. If sessionStorage
+    /// is unavailable, the script delivers the token.
     func makeWebviewConfigScript(retainedOnly: Bool = false) -> WKUserScript? {
         guard webSdk == .messaging, let environment else { return nil }
 
@@ -431,6 +432,9 @@ extension AdaWebHost {
         // Branding, appUrl, and native capabilities must reach later documents after
         // token consumption. Sensitive metafields use a separate document-bound guard.
         var baseRetained: [String: Any] = ["nativeSessionMirrorSupported": true, "nativeViewVisibilitySupported": true]
+        if hasNativeVoiceCapability {
+            baseRetained["nativeVoiceCapability"] = "v1"
+        }
         let trimmedAppUrl = appUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedAppUrl.isEmpty {
             baseRetained["appUrl"] = trimmedAppUrl
@@ -442,8 +446,7 @@ extension AdaWebHost {
             baseRetained["branding"] = trimmedBranding
         }
 
-        guard !trimmedIdentityToken.isEmpty || !baseRetained.isEmpty,
-              let trustedOrigin = Self.pageOrigin(ofUrl: environment.webviewHtmlUrl),
+        guard let trustedOrigin = Self.pageOrigin(ofUrl: environment.webviewHtmlUrl),
               let baseJson = jsonObjectString(baseRetained)
         else { return nil }
 
