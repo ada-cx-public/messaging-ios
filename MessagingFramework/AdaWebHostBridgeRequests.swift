@@ -77,9 +77,8 @@ public extension AdaWebHost {
         performBridgeRequest(method: "toggle", completion: completion ?? { _ in })
     }
 
-    /// On the Messaging runtime, the completion receives `.failure(String)` because proactive messages are web-only.
-    /// The error message is `Proactive messages are not supported in the native SDKs`.
-    /// Show your own prompt and call `triggerPlaybook` when the end user taps it.
+    /// Requests a proactive message. Keep this host alive while chat is hidden.
+    /// If the message is eligible, Messaging delivers it through `ada:campaigns:shown`.
     func triggerProactive(
         messageKey: String,
         params: [String: String]? = nil,
@@ -136,9 +135,29 @@ public extension AdaWebHost {
         )
     }
 
-    /// Succeeds without effect on the Messaging runtime. Native proactive surfaces are not supported.
+    /// Accepts the pending proactive message. Show chat after the completion reports success.
+    func engageCampaign(deliveryId: String? = nil, completion: ((AdaBridgeRequestResult) -> Void)? = nil) {
+        let params = deliveryId.map { ["deliveryId": $0] }
+        performBridgeRequest(method: "engageCampaign", params: params) { [weak self] result in
+            if case .success = result, deliveryId == nil || self?.displayedCampaign?["deliveryId"] == deliveryId {
+                self?.displayedCampaign = nil
+            }
+            if case .failure("Unknown bridge method: engageCampaign") = result {
+                completion?(.unsupported)
+            } else {
+                completion?(result)
+            }
+        }
+    }
+
+    /// Dismisses the pending proactive message. Use `ada:campaigns:dismissed` to remove the app's prompt.
     func closeCampaign(completion: ((AdaBridgeRequestResult) -> Void)? = nil) {
-        performBridgeRequest(method: "closeCampaign", completion: completion ?? { _ in })
+        closeCampaign(deliveryId: nil, completion: completion)
+    }
+
+    func closeCampaign(deliveryId: String?, completion: ((AdaBridgeRequestResult) -> Void)? = nil) {
+        let params = deliveryId.map { ["deliveryId": $0] }
+        performBridgeRequest(method: "closeCampaign", params: params, completion: completion ?? { _ in })
     }
 
     /// Sets the chat theme (`adaEmbed.setTheme`). Web-owned and meaningful on

@@ -53,7 +53,7 @@ public extension AdaWebHost {
         callback: @escaping (_ event: [String: Any]) -> Void,
     ) -> AdaEventSubscription {
         let subscription = AdaEventSubscription()
-        eventCallbackSubscriptions[eventName, default: []]
+        eventSubscribers.named[eventName, default: []]
             .append((token: ObjectIdentifier(subscription), callback: callback))
         return subscription
     }
@@ -63,10 +63,10 @@ public extension AdaWebHost {
     /// Android's `removeEventCallback`.
     func removeEventCallback(_ subscription: AdaEventSubscription) {
         let token = ObjectIdentifier(subscription)
-        for (eventName, entries) in eventCallbackSubscriptions {
+        for (eventName, entries) in eventSubscribers.named {
             let remaining = entries.filter { $0.token != token }
             if remaining.count != entries.count {
-                eventCallbackSubscriptions[eventName] = remaining.isEmpty ? nil : remaining
+                eventSubscribers.named[eventName] = remaining.isEmpty ? nil : remaining
             }
         }
     }
@@ -74,7 +74,7 @@ public extension AdaWebHost {
     /// Removes every callback registered through ``addEventCallback(_:callback:)``
     /// for `eventName` (`"*"` by default). Mirrors Android's `removeEventCallbacks`.
     func removeEventCallbacks(_ eventName: String = "*") {
-        eventCallbackSubscriptions[eventName] = nil
+        eventSubscribers.named[eventName] = nil
     }
 
     /// Registers a raw sink that receives every SDK event as its key plus its
@@ -85,7 +85,7 @@ public extension AdaWebHost {
         _ callback: @escaping (_ key: String, _ data: String?) -> Void,
     ) -> AdaEventSubscription {
         let subscription = AdaEventSubscription()
-        sdkEventCallbackSubscriptions.append((token: ObjectIdentifier(subscription), callback: callback))
+        eventSubscribers.raw.append((token: ObjectIdentifier(subscription), callback: callback))
         return subscription
     }
 
@@ -93,44 +93,74 @@ public extension AdaWebHost {
     /// `subscription` for. Mirrors Android's `removeSdkEventCallback`.
     func removeSdkEventCallback(_ subscription: AdaEventSubscription) {
         let token = ObjectIdentifier(subscription)
-        sdkEventCallbackSubscriptions.removeAll { $0.token == token }
+        eventSubscribers.raw.removeAll { $0.token == token }
     }
 }
 
-extension AdaWebHost {
-    /// Fans one event out to the multi-subscriber registries: raw sinks first,
-    /// then the callbacks keyed by the event's name, then the `"*"` catch-all
-    /// (Android's dispatch order). The single-closure ``eventCallbacks``
-    /// dictionary is NOT dispatched here — each emission site keeps its exact
-    /// historical delivery for that surface.
-    func dispatchEventToSubscribers(_ event: [String: Any], rawData: String?) {
+@MainActor
+final class AdaEventSubscribers {
+    var callbacks: [String: ([String: Any]) -> Void]?
+    var named: [String: [(token: ObjectIdentifier, callback: ([String: Any]) -> Void)]] = [:]
+    var raw: [(token: ObjectIdentifier, callback: (String, String?) -> Void)] = []
+
+    private var campaignEvents: [(String, Any?)] = []
+
+    func dispatch(_ key: String, data: Any?) {
+        guard key == "ada:campaigns:shown" || key == "ada:campaigns:dismissed" else {
+            deliver(key, data: data)
+            return
+        }
+        campaignEvents.append((key, data))
+        guard campaignEvents.count == 1 else { return }
+        while let (eventKey, eventData) = campaignEvents.first {
+            deliver(eventKey, data: eventData)
+            campaignEvents.removeFirst()
+        }
+    }
+
+    private func deliver(_ key: String, data: Any?) {
+        var event: [String: Any] = ["event_name": key]
+        if let data { event["data"] = data }
+        notify(event, rawData: rawSdkEventData(data))
+        guard let callbacks else { return }
+        callbacks[key]?(event)
+        callbacks["*"]?(event)
+    }
+
+    func notify(_ event: [String: Any], rawData: String?) {
         let name = event["event_name"] as? String ?? ""
-        for entry in sdkEventCallbackSubscriptions {
+        for entry in raw {
             entry.callback(name, rawData)
         }
-        for entry in eventCallbackSubscriptions[name] ?? [] {
+        for entry in named[name] ?? [] {
             entry.callback(event)
         }
         if name != "*" {
-            for entry in eventCallbackSubscriptions["*"] ?? [] {
+            for entry in named["*"] ?? [] {
                 entry.callback(event)
             }
         }
     }
+}
 
-    /// JSON-encodes an event payload for the raw ``addSdkEventCallback(_:)``
-    /// sinks. Strings pass through unquoted, matching Android's `optString`
-    /// treatment of the bridge's `data` field.
-    func rawSdkEventData(_ value: Any?) -> String? {
-        guard let value else { return nil }
-        if let string = value as? String { return string }
-        guard JSONSerialization.isValidJSONObject(value)
-            || value is NSNumber || value is NSNull,
-            let data = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed),
-            let json = String(data: data, encoding: .utf8)
-        else { return nil }
-        return json
+extension AdaWebHost {
+    func dispatchEventToSubscribers(_ event: [String: Any], rawData: String?) {
+        eventSubscribers.notify(event, rawData: rawData)
     }
+}
+
+/// JSON-encodes an event payload for the raw ``addSdkEventCallback(_:)``
+/// sinks. Strings pass through unquoted, matching Android's `optString`
+/// treatment of the bridge's `data` field.
+func rawSdkEventData(_ value: Any?) -> String? {
+    guard let value else { return nil }
+    if let string = value as? String { return string }
+    guard JSONSerialization.isValidJSONObject(value)
+        || value is NSNumber || value is NSNull,
+        let data = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed),
+        let json = String(data: data, encoding: .utf8)
+    else { return nil }
+    return json
 }
 
 // MARK: - JavaScript evaluation
@@ -395,12 +425,39 @@ extension AdaWebHost: AdaBridgeDelegate {
 
     /// Called for every SDK event (new bridge path).
     public func adaBridge(_: AdaBridgeHandler, didReceiveEvent key: String, data: Any?) {
-        var event: [String: Any] = ["event_name": key]
-        if let data { event["data"] = data }
-        dispatchEventToSubscribers(event, rawData: rawSdkEventData(data))
-        guard let callbacks = eventCallbacks else { return }
-        callbacks[key]?(event)
-        callbacks["*"]?(event)
+        if let payload = data as? [String: Any], let campaignKey = payload["campaignKey"] as? String {
+            let deliveryId = payload["deliveryId"] as? String
+            if key == "ada:campaigns:shown", let deliveryId {
+                displayedCampaign = ["campaignKey": campaignKey, "deliveryId": deliveryId]
+            } else if key == "ada:campaigns:dismissed" {
+                if let current = displayedCampaign, current["campaignKey"] == campaignKey,
+                   deliveryId == nil || current["deliveryId"] == deliveryId {
+                    retireDisplayedCampaign()
+                    return
+                }
+                if deliveryId != nil { return }
+            }
+        }
+        eventSubscribers.dispatch(key, data: data)
+    }
+
+    func receiveRetiredCampaignEvent(_ key: String, data: Any?) {
+        guard key == "ada:campaigns:shown", let payload = data as? [String: Any],
+              let campaignKey = payload["campaignKey"] as? String, let deliveryId = payload["deliveryId"] as? String
+        else { return }
+        eventSubscribers.dispatch(key, data: data)
+        eventSubscribers.dispatch("ada:campaigns:dismissed", data: ["campaignKey": campaignKey, "deliveryId": deliveryId])
+    }
+
+    func retireCampaignDocument() {
+        bridgeHandler.campaignGeneration += 1
+        retireDisplayedCampaign()
+    }
+
+    func retireDisplayedCampaign() {
+        guard let campaign = displayedCampaign else { return }
+        displayedCampaign = nil
+        eventSubscribers.dispatch("ada:campaigns:dismissed", data: campaign)
     }
 
     /// Called on fatal bridge error.

@@ -494,7 +494,6 @@ struct AdaWebHostBridgeRequestTests {
     func `triggerProactive sends the message key and params`() throws {
         let (host, webView) = Self.messagingHost()
         host.webHostLoaded = true
-
         host.triggerProactive(messageKey: "promo", params: ["campaign": "spring"])
 
         let command =
@@ -502,6 +501,218 @@ struct AdaWebHostBridgeRequestTests {
         let params = try #require(command["params"] as? [String: Any])
         #expect(params["messageKey"] as? String == "promo")
         #expect((params["params"] as? [String: Any])?["campaign"] as? String == "spring")
+    }
+
+    @Test
+    func `releasing a messaging host dismisses its outstanding delivery on the main actor`() async {
+        let data = ["campaignKey": "help", "deliveryId": "first-help"]
+        var dismissals: [[String: String]] = []
+        weak var releasedHost: AdaWebHost?
+        autoreleasepool {
+            let host = Self.messagingHost().0
+            releasedHost = host
+            host.addEventCallback("ada:campaigns:dismissed") { event in
+                MainActor.assumeIsolated {
+                    if let payload = event["data"] as? [String: String] { dismissals.append(payload) }
+                }
+            }
+            host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:shown", data: data)
+        }
+        #expect(releasedHost == nil)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(dismissals == [data])
+    }
+
+    private let campaign = ["campaignKey": "help", "deliveryId": "first-help"]
+
+    @MainActor
+    private final class CampaignHost {
+        let host: AdaWebHost
+        let webView: ScriptCapturingWebView
+        var dismissals: [[String: String]] = []
+
+        init() {
+            (host, webView) = AdaWebHostBridgeRequestTests.messagingHost()
+            host.webHostLoaded = true
+            host.addEventCallback("ada:campaigns:dismissed") { [weak self] event in
+                if let payload = event["data"] as? [String: String] { self?.dismissals.append(payload) }
+            }
+        }
+    }
+
+    @Test(arguments: ["commit", "process", "replacement"])
+    func `document loss retires the displayed campaign once`(boundary: String) {
+        let fixture = CampaignHost()
+        let host = fixture.host
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:shown", data: campaign)
+        switch boundary {
+        case "process": host.webViewWebContentProcessDidTerminate(fixture.webView)
+        case "commit": host.webView(fixture.webView, didCommit: nil)
+        default: host.setupWebView()
+        }
+        #expect(fixture.dismissals == [campaign])
+        host.teardownWebView()
+        #expect(fixture.dismissals == [campaign])
+    }
+
+    @Test
+    func `a late shown after a same URL commit leaves the new delivery displayed`() throws {
+        let fixture = CampaignHost()
+        let host = fixture.host
+        func trigger() throws -> Int? {
+            host.triggerProactive(messageKey: "help")
+            let script = try #require(fixture.webView.capturedScripts.last { $0.contains("ada.request") })
+            return try dispatchedCommand(from: script)["campaignGeneration"] as? Int
+        }
+        func show(_ data: [String: String], generation: Int?) {
+            var message: [String: Any] = ["type": "sdk.event", "key": "ada:campaigns:shown", "data": data]
+            message["campaignGeneration"] = generation
+            host.bridgeHandler.handleBridgeMessage(message)
+        }
+        let old = try trigger()
+        host.webView(fixture.webView, didCommit: nil)
+        let current = try trigger()
+        let late = ["campaignKey": "help", "deliveryId": "late"]
+        var events: [String] = []
+        host.addSdkEventCallback { key, _ in events.append(key) }
+        show(campaign, generation: current)
+        show(late, generation: old)
+        #expect(events == ["ada:campaigns:shown", "ada:campaigns:shown", "ada:campaigns:dismissed"])
+        host.teardownWebView()
+        #expect(fixture.dismissals == [late, campaign])
+    }
+
+    @Test
+    func `accepted engagement consumes the delivery`() throws {
+        let fixture = CampaignHost()
+        let host = fixture.host
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:shown", data: campaign)
+        host.engageCampaign(deliveryId: "first-help")
+        host.bridgeHandler.handleBridgeMessage([
+            "type": "sdk.response", "requestId": try requestId(from: fixture.webView), "result": NSNull(),
+        ])
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:dismissed", data: campaign)
+        host.teardownWebView()
+        #expect(fixture.dismissals.isEmpty)
+    }
+
+    @Test
+    func `rejected engagement keeps the delivery until dismissal`() throws {
+        let fixture = CampaignHost()
+        let host = fixture.host
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:shown", data: campaign)
+        let error = "No proactive message is pending"
+        var result: AdaBridgeRequestResult?
+        host.engageCampaign(deliveryId: "first-help") { result = $0 }
+        host.bridgeHandler.handleBridgeMessage([
+            "type": "sdk.response", "requestId": try requestId(from: fixture.webView), "error": error,
+        ])
+        guard case let .failure(message) = try #require(result) else {
+            Issue.record("Expected engagement to fail")
+            return
+        }
+        #expect(message == error)
+        #expect(fixture.dismissals.isEmpty)
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:dismissed", data: campaign)
+        host.teardownWebView()
+        #expect(fixture.dismissals == [campaign])
+    }
+
+    @Test
+    func `closing the named delivery forwards one dismissal`() throws {
+        let fixture = CampaignHost()
+        let host = fixture.host
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:shown", data: campaign)
+        host.closeCampaign(deliveryId: "first-help")
+        let script = try #require(fixture.webView.capturedScripts.first { $0.contains("ada.request") })
+        let command = try dispatchedCommand(from: script)
+        #expect(command["method"] as? String == "closeCampaign")
+        #expect(command["params"] as? [String: String] == ["deliveryId": "first-help"])
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:dismissed", data: campaign)
+        host.teardownWebView()
+        #expect(fixture.dismissals == [campaign])
+    }
+
+    @Test
+    func `a stale dismissal leaves the current delivery displayed`() {
+        let fixture = CampaignHost()
+        let host = fixture.host
+        let previous = ["campaignKey": "help", "deliveryId": "previous-help"]
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:shown", data: previous)
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:shown", data: campaign)
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:dismissed", data: previous)
+        #expect(fixture.dismissals.isEmpty)
+        host.teardownWebView()
+        #expect(fixture.dismissals == [campaign])
+    }
+
+    @Test
+    func `replacing a document without a delivery emits no dismissal`() {
+        let fixture = CampaignHost()
+        let host = fixture.host
+        host.setupWebView()
+        host.teardownWebView()
+        #expect(fixture.dismissals.isEmpty)
+    }
+
+    @Test
+    func `teardown inside shown delivers shown before dismissal to later listeners`() {
+        let fixture = CampaignHost()
+        let host = fixture.host
+        host.addSdkEventCallback { [weak host] key, _ in
+            if key == "ada:campaigns:shown" { host?.teardownWebView() }
+        }
+        var observed: [String] = []
+        host.addEventCallback { event in
+            if let key = event["event_name"] as? String { observed.append(key) }
+        }
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:shown", data: campaign)
+        #expect(observed == ["ada:campaigns:shown", "ada:campaigns:dismissed"])
+    }
+
+    @Test(arguments: [nil, "delivery-a"] as [String?])
+    func `engageCampaign waits for readiness and completes on the runtime reply`(deliveryId: String?) throws {
+        let (host, webView) = Self.messagingHost()
+        host.webHostLoaded = false
+        var result: AdaBridgeRequestResult?
+        host.engageCampaign(deliveryId: deliveryId) { result = $0 }
+        #expect(webView.capturedScripts.isEmpty)
+
+        host.webHostLoaded = true
+        let script = try #require(webView.capturedScripts.first { $0.contains("ada.request") })
+        let command = try dispatchedCommand(from: script)
+        #expect(command["method"] as? String == "engageCampaign")
+        if let deliveryId {
+            #expect(command["params"] as? [String: String] == ["deliveryId": deliveryId])
+        } else {
+            #expect(command["params"] == nil)
+        }
+        #expect(result == nil)
+        host.bridgeHandler.handleBridgeMessage([
+            "type": "sdk.response", "requestId": try #require(command["requestId"]), "result": NSNull(),
+        ])
+        guard case .success(nil) = try #require(result) else {
+            Issue.record("Expected a successful engagement")
+            return
+        }
+    }
+
+    @Test
+    func `engageCampaign reports unsupported when the runtime does not recognize the method`() throws {
+        let (host, webView) = Self.messagingHost()
+        host.webHostLoaded = true
+        var result: AdaBridgeRequestResult?
+        host.engageCampaign { result = $0 }
+        host.bridgeHandler.handleBridgeMessage([
+            "type": "sdk.response", "requestId": try requestId(from: webView),
+            "error": "Unknown bridge method: engageCampaign",
+        ])
+        guard case .unsupported = try #require(result) else {
+            Issue.record("Expected unsupported")
+            return
+        }
     }
 
     /// The full host round-trip: a queued read reaches the runtime after ready and

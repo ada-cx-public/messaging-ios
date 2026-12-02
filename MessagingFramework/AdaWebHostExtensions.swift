@@ -77,6 +77,7 @@ extension AdaWebHost {
     /// the shared `bridgeHandler` removes the new config script and sends queued commands before the new bridge exists.
     /// Tear down the previous WebView before each rebuild.
     func teardownWebView() {
+        retireCampaignDocument()
         reportViewVisibility(false, force: true)
         stopLoadWatchdog()
         resetContentProcessRecovery()
@@ -89,12 +90,7 @@ extension AdaWebHost {
             controller.removeAllUserScripts()
         }
         webviewConfigUserScript = nil
-        // Cleared together with the script it describes: `armedIdentityToken` is the
-        // sole input to the consumed-token memo in `adaBridgeDidBecomeReady`, so a
-        // token left armed past teardown could latch as consumed on a later document
-        // that never received it. The invariant `webviewConfigUserScript == nil
-        // implies armedIdentityToken == nil` must hold, as it does in
-        // `disarmWebviewConfigScript()`.
+        // A ready event from the next document must not mark the previous token as consumed.
         armedIdentityToken = nil
         webviewUserContentController = nil
         entryDocumentUrl = nil
@@ -431,7 +427,11 @@ extension AdaWebHost {
         }
         // Branding, appUrl, and native capabilities must reach later documents after
         // token consumption. Sensitive metafields use a separate document-bound guard.
-        var baseRetained: [String: Any] = ["nativeSessionMirrorSupported": true, "nativeViewVisibilitySupported": true]
+        var baseRetained: [String: Any] = [
+            "nativeSessionMirrorSupported": true,
+            "nativeViewVisibilitySupported": true,
+            "nativeProactiveSupported": true,
+        ]
         if hasNativeVoiceCapability {
             baseRetained["nativeVoiceCapability"] = "v1"
         }

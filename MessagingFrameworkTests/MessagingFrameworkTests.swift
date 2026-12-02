@@ -2027,6 +2027,7 @@ enum AdaWebViewConfigScriptTests {
         #expect(retained["appUrl"] == nil)
         #expect(retained["nativeSessionMirrorSupported"] as? Bool == true)
         #expect(retained["nativeViewVisibilitySupported"] as? Bool == true)
+        #expect(retained["nativeProactiveSupported"] as? Bool == true)
         #expect(retained["nativeVoiceCapability"] as? String == "v1")
     }
 
@@ -2320,6 +2321,7 @@ enum AdaWebViewConfigScriptExecutionTests {
 
         #expect(config["nativeSessionMirrorSupported"] as? Bool == true)
         #expect(config["nativeViewVisibilitySupported"] as? Bool == true)
+        #expect(config["nativeProactiveSupported"] as? Bool == true)
         #expect(config["nativeSessionMirrorSupported"] as? String == nil)
     }
 

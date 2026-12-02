@@ -114,19 +114,13 @@ public class AdaWebHost: NSObject {
 
     public var webViewLoadingErrorCallback: ((Error) -> Void)?
     public var zdChatterAuthCallback: ((@escaping (_ token: String) -> Void) -> Void)?
-    public var eventCallbacks: [String: (_ event: [String: Any]) -> Void]?
+    let eventSubscribers = AdaEventSubscribers()
+    public var eventCallbacks: [String: (_ event: [String: Any]) -> Void]? {
+        get { eventSubscribers.callbacks }
+        set { eventSubscribers.callbacks = newValue }
+    }
 
-    /// Multi-subscriber per-event-name callbacks registered through
-    /// ``addEventCallback(_:callback:)``. Lives alongside the single-closure
-    /// ``eventCallbacks`` dictionary, which keeps its one-closure-per-key
-    /// semantics for source compatibility.
-    var eventCallbackSubscriptions: [String: [(token: ObjectIdentifier, callback: (_ event: [String: Any]) -> Void)]] =
-        [:]
-
-    /// Raw sinks registered through ``addSdkEventCallback(_:)`` — every SDK
-    /// event as (key, JSON-encoded data), mirroring Android's `addSdkEventCallback`.
-    var sdkEventCallbackSubscriptions: [(token: ObjectIdentifier, callback: (_ key: String, _ data: String?) -> Void)] =
-        []
+    var displayedCampaign: [String: String]?
 
     /// Set modal navigation bar and status bar to grey by default
     public var navigationBarOpaqueBackground = false
@@ -426,7 +420,6 @@ public class AdaWebHost: NSObject {
         self.appScheme = appScheme
         self.zdChatterAuthCallback = zdChatterAuthCallback
         self.webViewLoadingErrorCallback = webViewLoadingErrorCallback
-        self.eventCallbacks = eventCallbacks
         self.webViewTimeout = webViewTimeout
         hasError = false
         self.deviceToken = deviceToken
@@ -449,6 +442,7 @@ public class AdaWebHost: NSObject {
 
         reachability = Reachability()
         super.init()
+        eventSubscribers.callbacks = eventCallbacks
         bridgeHandler.delegate = self
 
         reachability?.whenReachable = { [weak self] _ in
@@ -480,6 +474,11 @@ public class AdaWebHost: NSObject {
     }
 
     deinit {
+        if let displayedCampaign {
+            DispatchQueue.main.async { [eventSubscribers] in
+                eventSubscribers.dispatch("ada:campaigns:dismissed", data: displayedCampaign)
+            }
+        }
         cancelContentRecoveryReset?()
         NotificationCenter.default.removeObserver(self)
         reachability?.stopNotifier()

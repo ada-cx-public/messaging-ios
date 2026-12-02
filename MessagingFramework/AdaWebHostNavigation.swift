@@ -306,6 +306,7 @@ extension AdaWebHost: WKNavigationDelegate, WKUIDelegate {
 
     public func webView(_ webView: WKWebView, didCommit _: WKNavigation!) {
         if self.webView === webView {
+            retireCampaignDocument()
             loadWatchdog.reached(step: "navigationCommitted")
             if isTrustedRuntimeDocument(webView) { hasDisplayedPage = true }
         }

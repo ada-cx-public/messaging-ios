@@ -217,6 +217,7 @@ public enum AdaBridgeRequestResult {
     var sessionMirrorRuntime: AdaSessionMirrorRuntime?
 
     var contentProcessGeneration: UInt64 = 0
+    var campaignGeneration = 0
 
     /// WebView the session-mirror command replies are dispatched into — the
     /// `ada.sessionMirrorClearAck` and the pull `sdk.sessionMirror.seed` reply.
@@ -491,6 +492,11 @@ public enum AdaBridgeRequestResult {
         switch type {
         case "sdk.event":
             let key = body["key"] as? String ?? ""
+            if let generation = body["campaignGeneration"] as? Int, generation != campaignGeneration,
+               let host = delegate as? AdaWebHost {
+                host.receiveRetiredCampaignEvent(key, data: body["data"])
+                return
+            }
             delegate?.adaBridge(self, didReceiveEvent: key, data: body["data"])
 
         case "sdk.ready":
@@ -913,6 +919,7 @@ public enum AdaBridgeRequestResult {
             "requestId": requestId,
             "method": method,
         ]
+        if method == "triggerProactive" { command["campaignGeneration"] = campaignGeneration }
         if let params {
             command["params"] = params
         }

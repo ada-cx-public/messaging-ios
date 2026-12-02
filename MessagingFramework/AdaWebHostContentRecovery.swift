@@ -7,6 +7,7 @@ extension AdaWebHost {
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard self.webView === webView, !contentProcessRecoveryPending, !contentProcessRecoveryFailed else { return }
+        retireCampaignDocument()
         cancelContentRecoveryReset?()
         cancelContentRecoveryReset = nil
         stopLoadWatchdog()
