@@ -579,9 +579,9 @@ struct AdaWebHostBridgeRequestTests {
         host.addSdkEventCallback { key, _ in events.append(key) }
         show(campaign, generation: current)
         show(late, generation: old)
-        #expect(events == ["ada:campaigns:shown", "ada:campaigns:shown", "ada:campaigns:dismissed"])
+        #expect(events == ["ada:campaigns:shown"])
         host.teardownWebView()
-        #expect(fixture.dismissals == [late, campaign])
+        #expect(fixture.dismissals == [campaign])
     }
 
     @Test
@@ -589,10 +589,15 @@ struct AdaWebHostBridgeRequestTests {
         let fixture = CampaignHost()
         let host = fixture.host
         host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:shown", data: campaign)
-        host.engageCampaign(deliveryId: "first-help")
+        var result: AdaBridgeRequestResult?
+        host.engageCampaign(deliveryId: "first-help") { result = $0 }
         host.bridgeHandler.handleBridgeMessage([
             "type": "sdk.response", "requestId": try requestId(from: fixture.webView), "result": NSNull(),
         ])
+        guard case .success(nil) = try #require(result) else {
+            Issue.record("Expected a successful engagement")
+            return
+        }
         host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:dismissed", data: campaign)
         host.teardownWebView()
         #expect(fixture.dismissals.isEmpty)
@@ -649,12 +654,13 @@ struct AdaWebHostBridgeRequestTests {
     }
 
     @Test
-    func `replacing a document without a delivery emits no dismissal`() {
+    func `replacing a document without a campaign preserves dismissal for the next delivery`() {
         let fixture = CampaignHost()
         let host = fixture.host
         host.setupWebView()
+        host.adaBridge(host.bridgeHandler, didReceiveEvent: "ada:campaigns:shown", data: campaign)
         host.teardownWebView()
-        #expect(fixture.dismissals.isEmpty)
+        #expect(fixture.dismissals == [campaign])
     }
 
     @Test

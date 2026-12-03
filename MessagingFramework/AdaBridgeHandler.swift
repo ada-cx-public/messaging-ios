@@ -492,11 +492,7 @@ public enum AdaBridgeRequestResult {
         switch type {
         case "sdk.event":
             let key = body["key"] as? String ?? ""
-            if let generation = body["campaignGeneration"] as? Int, generation != campaignGeneration,
-               let host = delegate as? AdaWebHost {
-                host.receiveRetiredCampaignEvent(key, data: body["data"])
-                return
-            }
+            if let generation = body["campaignGeneration"] as? Int, generation != campaignGeneration { return }
             delegate?.adaBridge(self, didReceiveEvent: key, data: body["data"])
 
         case "sdk.ready":

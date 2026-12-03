@@ -441,14 +441,6 @@ extension AdaWebHost: AdaBridgeDelegate {
         eventSubscribers.dispatch(key, data: data)
     }
 
-    func receiveRetiredCampaignEvent(_ key: String, data: Any?) {
-        guard key == "ada:campaigns:shown", let payload = data as? [String: Any],
-              let campaignKey = payload["campaignKey"] as? String, let deliveryId = payload["deliveryId"] as? String
-        else { return }
-        eventSubscribers.dispatch(key, data: data)
-        eventSubscribers.dispatch("ada:campaigns:dismissed", data: ["campaignKey": campaignKey, "deliveryId": deliveryId])
-    }
-
     func retireCampaignDocument() {
         bridgeHandler.campaignGeneration += 1
         retireDisplayedCampaign()
